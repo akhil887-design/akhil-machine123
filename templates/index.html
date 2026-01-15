@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI Resume Scorer - SCMHRD</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body>
+    <div class="container">
+        <header class="header">
+            <h1 class="title">AI Resume Scorer</h1>
+            <p class="subtitle">Professional Resume Analysis & Interview Preparation</p>
+        </header>
+
+        <div class="main-content">
+            <!-- Sidebar for PDF Upload -->
+            <aside class="sidebar">
+                <div class="sidebar-content">
+                    <h2 class="sidebar-title">Upload Resume</h2>
+                    <div class="upload-area" id="uploadArea">
+                        <svg class="upload-icon" width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                            <polyline points="17 8 12 3 7 8"></polyline>
+                            <line x1="12" y1="3" x2="12" y2="15"></line>
+                        </svg>
+                        <p class="upload-text">Click to upload or drag and drop</p>
+                        <p class="upload-hint">PDF files only (max 16MB)</p>
+                        <input type="file" id="resumeFile" accept=".pdf" hidden>
+                    </div>
+                    <div class="file-info" id="fileInfo" style="display: none;">
+                        <p class="file-name" id="fileName"></p>
+                        <button class="remove-file" id="removeFile">Remove</button>
+                    </div>
+                </div>
+            </aside>
+
+            <!-- Main Content Area -->
+            <main class="content">
+                <div class="job-description-section">
+                    <h2 class="section-title">Job Description</h2>
+                    <textarea 
+                        id="jobDescription" 
+                        class="job-description-input" 
+                        placeholder="Paste the job description here (e.g., from McKinsey, HUL, or any company)..."
+                        rows="12"
+                    ></textarea>
+                </div>
+
+                <div class="action-section">
+                    <button class="analyze-btn" id="analyzeBtn" disabled>
+                        <span class="btn-text">Analyze Resume</span>
+                        <span class="btn-loader" style="display: none;">Analyzing...</span>
+                    </button>
+                </div>
+
+                <!-- Results Section -->
+                <div class="results-section" id="resultsSection" style="display: none;">
+                    <div class="match-score-card">
+                        <div class="score-circle">
+                            <svg class="score-svg" viewBox="0 0 36 36">
+                                <path class="score-bg" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"></path>
+                                <path class="score-path" id="scorePath" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"></path>
+                            </svg>
+                            <div class="score-text">
+                                <span class="score-value" id="scoreValue">0</span>
+                                <span class="score-label">Match %</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="questions-section">
+                        <h2 class="section-title">Killer Interview Questions</h2>
+                        <p class="section-subtitle">Based on identified gaps in your resume</p>
+                        <div class="questions-list" id="questionsList">
+                            <!-- Questions will be inserted here -->
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Error Message -->
+                <div class="error-message" id="errorMessage" style="display: none;"></div>
+            </main>
+        </div>
+    </div>
+
+    <script>
+        const uploadArea = document.getElementById('uploadArea');
+        const resumeFile = document.getElementById('resumeFile');
+        const fileInfo = document.getElementById('fileInfo');
+        const fileName = document.getElementById('fileName');
+        const removeFile = document.getElementById('removeFile');
+        const analyzeBtn = document.getElementById('analyzeBtn');
+        const jobDescription = document.getElementById('jobDescription');
+        const resultsSection = document.getElementById('resultsSection');
+        const errorMessage = document.getElementById('errorMessage');
+
+        let selectedFile = null;
+
+        // Upload area click handler
+        uploadArea.addEventListener('click', () => {
+            resumeFile.click();
+        });
+
+        // Drag and drop handlers
+        uploadArea.addEventListener('dragover', (e) => {
+            e.preventDefault();
+            uploadArea.classList.add('drag-over');
+        });
+
+        uploadArea.addEventListener('dragleave', () => {
+            uploadArea.classList.remove('drag-over');
+        });
+
+        uploadArea.addEventListener('drop', (e) => {
+            e.preventDefault();
+            uploadArea.classList.remove('drag-over');
+            const files = e.dataTransfer.files;
+            if (files.length > 0 && files[0].type === 'application/pdf') {
+                handleFileSelect(files[0]);
+            }
+        });
+
+        // File input change handler
+        resumeFile.addEventListener('change', (e) => {
+            if (e.target.files.length > 0) {
+                handleFileSelect(e.target.files[0]);
+            }
+        });
+
+        // Handle file selection
+        function handleFileSelect(file) {
+            if (file.type !== 'application/pdf') {
+                showError('Please upload a PDF file only.');
+                return;
+            }
+            selectedFile = file;
+            fileName.textContent = file.name;
+            uploadArea.style.display = 'none';
+            fileInfo.style.display = 'block';
+            checkAnalyzeButton();
+        }
+
+        // Remove file handler
+        removeFile.addEventListener('click', () => {
+            selectedFile = null;
+            resumeFile.value = '';
+            uploadArea.style.display = 'block';
+            fileInfo.style.display = 'none';
+            checkAnalyzeButton();
+        });
+
+        // Check if analyze button should be enabled
+        function checkAnalyzeButton() {
+            if (selectedFile && jobDescription.value.trim()) {
+                analyzeBtn.disabled = false;
+            } else {
+                analyzeBtn.disabled = true;
+            }
+        }
+
+        jobDescription.addEventListener('input', checkAnalyzeButton);
+
+        // Analyze button click handler
+        analyzeBtn.addEventListener('click', async () => {
+            if (!selectedFile || !jobDescription.value.trim()) {
+                showError('Please upload a resume and provide a job description.');
+                return;
+            }
+
+            analyzeBtn.disabled = true;
+            analyzeBtn.querySelector('.btn-text').style.display = 'none';
+            analyzeBtn.querySelector('.btn-loader').style.display = 'inline';
+            hideError();
+            resultsSection.style.display = 'none';
+
+            const formData = new FormData();
+            formData.append('resume', selectedFile);
+            formData.append('job_description', jobDescription.value);
+
+            try {
+                const response = await fetch('/upload', {
+                    method: 'POST',
+                    body: formData
+                });
+
+                const data = await response.json();
+
+                if (response.ok && data.success) {
+                    displayResults(data);
+                } else {
+                    showError(data.error || 'An error occurred while analyzing the resume.');
+                }
+            } catch (error) {
+                showError('Network error. Please try again.');
+            } finally {
+                analyzeBtn.disabled = false;
+                analyzeBtn.querySelector('.btn-text').style.display = 'inline';
+                analyzeBtn.querySelector('.btn-loader').style.display = 'none';
+            }
+        });
+
+        // Display results
+        function displayResults(data) {
+            // Update match score
+            const score = data.match_score;
+            document.getElementById('scoreValue').textContent = score;
+            
+            // Update circular progress
+            const circumference = 2 * Math.PI * 15.9155;
+            const offset = circumference - (score / 100) * circumference;
+            const scorePath = document.getElementById('scorePath');
+            scorePath.style.strokeDasharray = circumference;
+            scorePath.style.strokeDashoffset = offset;
+            
+            // Set color based on score
+            if (score >= 70) {
+                scorePath.style.stroke = '#D4AF37'; // Gold
+            } else if (score >= 50) {
+                scorePath.style.stroke = '#FF6B6B'; // Light red
+            } else {
+                scorePath.style.stroke = '#8B0000'; // Maroon
+            }
+
+            // Display interview questions
+            const questionsList = document.getElementById('questionsList');
+            questionsList.innerHTML = '';
+            
+            data.interview_questions.forEach((q, index) => {
+                const questionCard = document.createElement('div');
+                questionCard.className = 'question-card';
+                questionCard.innerHTML = `
+                    <div class="question-number">Q${index + 1}</div>
+                    <div class="question-content">
+                        <p class="question-text">${q.question}</p>
+                        <p class="question-reason">${q.reason}</p>
+                    </div>
+                `;
+                questionsList.appendChild(questionCard);
+            });
+
+            resultsSection.style.display = 'block';
+            resultsSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+
+        // Show error message
+        function showError(message) {
+            errorMessage.textContent = message;
+            errorMessage.style.display = 'block';
+        }
+
+        // Hide error message
+        function hideError() {
+            errorMessage.style.display = 'none';
+        }
+    </script>
+</body>
+</html>
