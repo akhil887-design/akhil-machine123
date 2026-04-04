@@ -1,12 +1,15 @@
 import json
-import sqlite3
+import os
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import pandas as pd
 import plotly.express as px
 import streamlit as st
+from sqlalchemy import Engine, create_engine, text
+from sqlalchemy.engine import Connection
+from sqlalchemy.exc import IntegrityError
 
 DB_PATH = Path("placement_app.db")
 
@@ -382,167 +385,244 @@ QUESTION_BANK: Dict[str, List[Dict[str, object]]] = {
 }
 
 
-def get_connection() -> sqlite3.Connection:
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    return conn
+def get_database_url() -> str:
+    database_url = os.getenv("DATABASE_URL", "").strip()
+    if not database_url:
+        return f"sqlite:///{DB_PATH}"
+
+    # Normalize common Postgres URL formats for SQLAlchemy + psycopg.
+    if database_url.startswith("postgres://"):
+        return database_url.replace("postgres://", "postgresql+psycopg://", 1)
+    if database_url.startswith("postgresql://"):
+        return database_url.replace("postgresql://", "postgresql+psycopg://", 1)
+    return database_url
+
+
+@st.cache_resource(show_spinner=False)
+def get_engine() -> Engine:
+    url = get_database_url()
+    connect_args: Dict[str, Any] = {}
+    if url.startswith("sqlite"):
+        connect_args = {"check_same_thread": False}
+    return create_engine(url, future=True, pool_pre_ping=True, connect_args=connect_args)
+
+
+def fetch_all(conn: Connection, query: str, params: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+    rows = conn.execute(text(query), params or {}).mappings().all()
+    return [dict(row) for row in rows]
+
+
+def fetch_one(conn: Connection, query: str, params: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+    row = conn.execute(text(query), params or {}).mappings().first()
+    return dict(row) if row else None
 
 
 def initialize_database() -> None:
-    conn = get_connection()
-    cursor = conn.cursor()
+    engine = get_engine()
+    is_sqlite = engine.dialect.name == "sqlite"
 
-    cursor.execute(
-        """
-        CREATE TABLE IF NOT EXISTS students (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            full_name TEXT NOT NULL,
-            email TEXT NOT NULL UNIQUE,
-            github_url TEXT,
-            campus TEXT,
-            department TEXT,
-            passcode TEXT NOT NULL,
-            created_at TEXT NOT NULL
-        )
-        """
+    students_ddl = """
+    CREATE TABLE IF NOT EXISTS students (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        full_name TEXT NOT NULL,
+        email TEXT NOT NULL UNIQUE,
+        github_url TEXT,
+        campus TEXT,
+        department TEXT,
+        passcode TEXT NOT NULL,
+        created_at TEXT NOT NULL
     )
-
-    cursor.execute(
-        """
-        CREATE TABLE IF NOT EXISTS tests (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            test_name TEXT NOT NULL UNIQUE,
-            description TEXT NOT NULL,
-            duration_minutes INTEGER NOT NULL,
-            max_questions INTEGER NOT NULL
-        )
-        """
+    """ if is_sqlite else """
+    CREATE TABLE IF NOT EXISTS students (
+        id BIGSERIAL PRIMARY KEY,
+        full_name TEXT NOT NULL,
+        email TEXT NOT NULL UNIQUE,
+        github_url TEXT,
+        campus TEXT,
+        department TEXT,
+        passcode TEXT NOT NULL,
+        created_at TEXT NOT NULL
     )
+    """
 
-    cursor.execute(
-        """
-        CREATE TABLE IF NOT EXISTS questions (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            test_id INTEGER NOT NULL,
-            question_text TEXT NOT NULL,
-            options_json TEXT NOT NULL,
-            correct_option INTEGER NOT NULL,
-            difficulty TEXT NOT NULL,
-            topic TEXT NOT NULL,
-            FOREIGN KEY(test_id) REFERENCES tests(id)
-        )
-        """
+    tests_ddl = """
+    CREATE TABLE IF NOT EXISTS tests (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        test_name TEXT NOT NULL UNIQUE,
+        description TEXT NOT NULL,
+        duration_minutes INTEGER NOT NULL,
+        max_questions INTEGER NOT NULL
     )
-
-    cursor.execute(
-        """
-        CREATE TABLE IF NOT EXISTS attempts (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            student_id INTEGER NOT NULL,
-            test_id INTEGER NOT NULL,
-            score REAL NOT NULL,
-            percentile REAL NOT NULL,
-            correct_answers INTEGER NOT NULL,
-            total_questions INTEGER NOT NULL,
-            created_at TEXT NOT NULL,
-            FOREIGN KEY(student_id) REFERENCES students(id),
-            FOREIGN KEY(test_id) REFERENCES tests(id)
-        )
-        """
+    """ if is_sqlite else """
+    CREATE TABLE IF NOT EXISTS tests (
+        id BIGSERIAL PRIMARY KEY,
+        test_name TEXT NOT NULL UNIQUE,
+        description TEXT NOT NULL,
+        duration_minutes INTEGER NOT NULL,
+        max_questions INTEGER NOT NULL
     )
+    """
 
-    cursor.execute(
-        """
-        CREATE TABLE IF NOT EXISTS attempt_answers (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            attempt_id INTEGER NOT NULL,
-            question_id INTEGER NOT NULL,
-            selected_option INTEGER NOT NULL,
-            is_correct INTEGER NOT NULL,
-            FOREIGN KEY(attempt_id) REFERENCES attempts(id),
-            FOREIGN KEY(question_id) REFERENCES questions(id)
-        )
-        """
+    questions_ddl = """
+    CREATE TABLE IF NOT EXISTS questions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        test_id INTEGER NOT NULL,
+        question_text TEXT NOT NULL,
+        options_json TEXT NOT NULL,
+        correct_option INTEGER NOT NULL,
+        difficulty TEXT NOT NULL,
+        topic TEXT NOT NULL,
+        FOREIGN KEY(test_id) REFERENCES tests(id)
     )
+    """ if is_sqlite else """
+    CREATE TABLE IF NOT EXISTS questions (
+        id BIGSERIAL PRIMARY KEY,
+        test_id BIGINT NOT NULL,
+        question_text TEXT NOT NULL,
+        options_json TEXT NOT NULL,
+        correct_option INTEGER NOT NULL,
+        difficulty TEXT NOT NULL,
+        topic TEXT NOT NULL,
+        FOREIGN KEY(test_id) REFERENCES tests(id)
+    )
+    """
 
-    conn.commit()
-    seed_tests(conn)
-    seed_questions(conn)
-    conn.close()
+    attempts_ddl = """
+    CREATE TABLE IF NOT EXISTS attempts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        student_id INTEGER NOT NULL,
+        test_id INTEGER NOT NULL,
+        score REAL NOT NULL,
+        percentile REAL NOT NULL,
+        correct_answers INTEGER NOT NULL,
+        total_questions INTEGER NOT NULL,
+        created_at TEXT NOT NULL,
+        FOREIGN KEY(student_id) REFERENCES students(id),
+        FOREIGN KEY(test_id) REFERENCES tests(id)
+    )
+    """ if is_sqlite else """
+    CREATE TABLE IF NOT EXISTS attempts (
+        id BIGSERIAL PRIMARY KEY,
+        student_id BIGINT NOT NULL,
+        test_id BIGINT NOT NULL,
+        score DOUBLE PRECISION NOT NULL,
+        percentile DOUBLE PRECISION NOT NULL,
+        correct_answers INTEGER NOT NULL,
+        total_questions INTEGER NOT NULL,
+        created_at TEXT NOT NULL,
+        FOREIGN KEY(student_id) REFERENCES students(id),
+        FOREIGN KEY(test_id) REFERENCES tests(id)
+    )
+    """
+
+    attempt_answers_ddl = """
+    CREATE TABLE IF NOT EXISTS attempt_answers (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        attempt_id INTEGER NOT NULL,
+        question_id INTEGER NOT NULL,
+        selected_option INTEGER NOT NULL,
+        is_correct INTEGER NOT NULL,
+        FOREIGN KEY(attempt_id) REFERENCES attempts(id),
+        FOREIGN KEY(question_id) REFERENCES questions(id)
+    )
+    """ if is_sqlite else """
+    CREATE TABLE IF NOT EXISTS attempt_answers (
+        id BIGSERIAL PRIMARY KEY,
+        attempt_id BIGINT NOT NULL,
+        question_id BIGINT NOT NULL,
+        selected_option INTEGER NOT NULL,
+        is_correct INTEGER NOT NULL,
+        FOREIGN KEY(attempt_id) REFERENCES attempts(id),
+        FOREIGN KEY(question_id) REFERENCES questions(id)
+    )
+    """
+
+    with engine.begin() as conn:
+        if is_sqlite:
+            conn.execute(text("PRAGMA foreign_keys = ON"))
+        conn.execute(text(students_ddl))
+        conn.execute(text(tests_ddl))
+        conn.execute(text(questions_ddl))
+        conn.execute(text(attempts_ddl))
+        conn.execute(text(attempt_answers_ddl))
+
+    seed_tests(engine)
+    seed_questions(engine)
 
 
-def seed_tests(conn: sqlite3.Connection) -> None:
-    cursor = conn.cursor()
-    existing = {
-        row["test_name"]: row["id"] for row in cursor.execute("SELECT id, test_name FROM tests")
-    }
-
-    for test_name, data in TEST_BLUEPRINTS.items():
-        if test_name not in existing:
-            cursor.execute(
-                """
-                INSERT INTO tests (test_name, description, duration_minutes, max_questions)
-                VALUES (?, ?, ?, ?)
-                """,
-                (
-                    test_name,
-                    str(data["description"]),
-                    int(data["duration_minutes"]),
-                    int(data["max_questions"]),
+def seed_tests(engine: Engine) -> None:
+    with engine.begin() as conn:
+        for test_name, data in TEST_BLUEPRINTS.items():
+            conn.execute(
+                text(
+                    """
+                    INSERT INTO tests (test_name, description, duration_minutes, max_questions)
+                    VALUES (:test_name, :description, :duration_minutes, :max_questions)
+                    ON CONFLICT (test_name) DO NOTHING
+                    """
                 ),
+                {
+                    "test_name": test_name,
+                    "description": str(data["description"]),
+                    "duration_minutes": int(data["duration_minutes"]),
+                    "max_questions": int(data["max_questions"]),
+                },
             )
-    conn.commit()
 
 
-def seed_questions(conn: sqlite3.Connection) -> None:
-    cursor = conn.cursor()
-    test_id_by_name = {
-        row["test_name"]: row["id"] for row in cursor.execute("SELECT id, test_name FROM tests")
-    }
+def seed_questions(engine: Engine) -> None:
+    with engine.begin() as conn:
+        test_rows = fetch_all(conn, "SELECT id, test_name FROM tests")
+        test_id_by_name = {row["test_name"]: int(row["id"]) for row in test_rows}
 
-    existing_counts = {
-        row["test_id"]: row["count"]
-        for row in cursor.execute("SELECT test_id, COUNT(*) AS count FROM questions GROUP BY test_id")
-    }
+        count_rows = fetch_all(
+            conn, "SELECT test_id, COUNT(*) AS count FROM questions GROUP BY test_id"
+        )
+        existing_counts = {int(row["test_id"]): int(row["count"]) for row in count_rows}
 
-    for test_name, questions in QUESTION_BANK.items():
-        test_id = test_id_by_name[test_name]
-        if existing_counts.get(test_id, 0) > 0:
-            continue
+        for test_name, questions in QUESTION_BANK.items():
+            test_id = test_id_by_name[test_name]
+            if existing_counts.get(test_id, 0) > 0:
+                continue
 
-        for q in questions:
-            cursor.execute(
-                """
-                INSERT INTO questions (
-                    test_id, question_text, options_json, correct_option, difficulty, topic
-                ) VALUES (?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    test_id,
-                    str(q["question_text"]),
-                    json.dumps(q["options"]),
-                    int(q["correct_option"]),
-                    str(q["difficulty"]),
-                    str(q["topic"]),
-                ),
-            )
-    conn.commit()
+            for q in questions:
+                conn.execute(
+                    text(
+                        """
+                        INSERT INTO questions (
+                            test_id, question_text, options_json, correct_option, difficulty, topic
+                        ) VALUES (
+                            :test_id, :question_text, :options_json, :correct_option, :difficulty, :topic
+                        )
+                        """
+                    ),
+                    {
+                        "test_id": test_id,
+                        "question_text": str(q["question_text"]),
+                        "options_json": json.dumps(q["options"]),
+                        "correct_option": int(q["correct_option"]),
+                        "difficulty": str(q["difficulty"]),
+                        "topic": str(q["topic"]),
+                    },
+                )
 
 
 def get_tests() -> pd.DataFrame:
-    conn = get_connection()
-    df = pd.read_sql_query(
-        """
-        SELECT t.id, t.test_name, t.description, t.duration_minutes, t.max_questions,
-               COUNT(q.id) AS question_bank_size
-        FROM tests t
-        LEFT JOIN questions q ON q.test_id = t.id
-        GROUP BY t.id, t.test_name, t.description, t.duration_minutes, t.max_questions
-        ORDER BY t.test_name
-        """,
-        conn,
-    )
-    conn.close()
+    engine = get_engine()
+    with engine.connect() as conn:
+        df = pd.read_sql_query(
+            text(
+                """
+                SELECT t.id, t.test_name, t.description, t.duration_minutes, t.max_questions,
+                       COUNT(q.id) AS question_bank_size
+                FROM tests t
+                LEFT JOIN questions q ON q.test_id = t.id
+                GROUP BY t.id, t.test_name, t.description, t.duration_minutes, t.max_questions
+                ORDER BY t.test_name
+                """
+            ),
+            conn,
+        )
     return df
 
 
@@ -554,61 +634,60 @@ def create_student(
     campus: str,
     department: str,
 ) -> Tuple[bool, str]:
-    conn = get_connection()
-    cursor = conn.cursor()
+    engine = get_engine()
     try:
-        cursor.execute(
-            """
-            INSERT INTO students (full_name, email, github_url, campus, department, passcode, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                full_name.strip(),
-                email.strip().lower(),
-                github_url.strip(),
-                campus.strip(),
-                department.strip(),
-                passcode.strip(),
-                datetime.utcnow().isoformat(),
-            ),
-        )
-        conn.commit()
-    except sqlite3.IntegrityError:
-        conn.close()
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    """
+                    INSERT INTO students (full_name, email, github_url, campus, department, passcode, created_at)
+                    VALUES (:full_name, :email, :github_url, :campus, :department, :passcode, :created_at)
+                    """
+                ),
+                {
+                    "full_name": full_name.strip(),
+                    "email": email.strip().lower(),
+                    "github_url": github_url.strip(),
+                    "campus": campus.strip(),
+                    "department": department.strip(),
+                    "passcode": passcode.strip(),
+                    "created_at": datetime.utcnow().isoformat(),
+                },
+            )
+    except IntegrityError:
         return False, "This email is already registered. Please log in."
-    conn.close()
     return True, "Registration completed."
 
 
 def authenticate_student(email: str, passcode: str) -> Optional[Dict[str, object]]:
-    conn = get_connection()
-    cursor = conn.cursor()
-    row = cursor.execute(
-        """
-        SELECT id, full_name, email, github_url, campus, department
-        FROM students
-        WHERE email = ? AND passcode = ?
-        """,
-        (email.strip().lower(), passcode.strip()),
-    ).fetchone()
-    conn.close()
-    return dict(row) if row else None
+    engine = get_engine()
+    with engine.connect() as conn:
+        row = fetch_one(
+            conn,
+            """
+            SELECT id, full_name, email, github_url, campus, department
+            FROM students
+            WHERE email = :email AND passcode = :passcode
+            """,
+            {"email": email.strip().lower(), "passcode": passcode.strip()},
+        )
+    return row if row else None
 
 
 def get_questions_for_test(test_id: int, limit: int) -> List[Dict[str, object]]:
-    conn = get_connection()
-    cursor = conn.cursor()
-    rows = cursor.execute(
-        """
-        SELECT id, question_text, options_json, correct_option, difficulty, topic
-        FROM questions
-        WHERE test_id = ?
-        ORDER BY RANDOM()
-        LIMIT ?
-        """,
-        (test_id, limit),
-    ).fetchall()
-    conn.close()
+    engine = get_engine()
+    with engine.connect() as conn:
+        rows = fetch_all(
+            conn,
+            """
+            SELECT id, question_text, options_json, correct_option, difficulty, topic
+            FROM questions
+            WHERE test_id = :test_id
+            ORDER BY RANDOM()
+            LIMIT :limit
+            """,
+            {"test_id": test_id, "limit": limit},
+        )
 
     prepared = []
     for row in rows:
@@ -616,7 +695,7 @@ def get_questions_for_test(test_id: int, limit: int) -> List[Dict[str, object]]:
             {
                 "id": row["id"],
                 "question_text": row["question_text"],
-                "options": json.loads(row["options_json"]),
+                "options": json.loads(str(row["options_json"])),
                 "correct_option": row["correct_option"],
                 "difficulty": row["difficulty"],
                 "topic": row["topic"],
@@ -625,11 +704,8 @@ def get_questions_for_test(test_id: int, limit: int) -> List[Dict[str, object]]:
     return prepared
 
 
-def calculate_percentile(conn: sqlite3.Connection, test_id: int, score: float) -> float:
-    cursor = conn.cursor()
-    rows = cursor.execute(
-        "SELECT score FROM attempts WHERE test_id = ?", (test_id,)
-    ).fetchall()
+def calculate_percentile(conn: Connection, test_id: int, score: float) -> float:
+    rows = fetch_all(conn, "SELECT score FROM attempts WHERE test_id = :test_id", {"test_id": test_id})
     if not rows:
         return 100.0
     below_or_equal = sum(1 for row in rows if float(row["score"]) <= score)
@@ -662,28 +738,73 @@ def store_attempt(
             topic_hits[topic] = topic_hits.get(topic, 0) + 1
 
     score = round((correct / total) * 100, 2) if total else 0.0
-    conn = get_connection()
-    cursor = conn.cursor()
-    percentile = calculate_percentile(conn, test_id, score)
+    engine = get_engine()
+    with engine.begin() as conn:
+        percentile = calculate_percentile(conn, test_id, score)
+        created_at = datetime.utcnow().isoformat()
 
-    cursor.execute(
-        """
-        INSERT INTO attempts (student_id, test_id, score, percentile, correct_answers, total_questions, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-        """,
-        (student_id, test_id, score, percentile, correct, total, datetime.utcnow().isoformat()),
-    )
-    attempt_id = cursor.lastrowid
+        if conn.engine.dialect.name == "postgresql":
+            attempt_id = int(
+                conn.execute(
+                    text(
+                        """
+                        INSERT INTO attempts (
+                            student_id, test_id, score, percentile, correct_answers, total_questions, created_at
+                        )
+                        VALUES (:student_id, :test_id, :score, :percentile, :correct_answers, :total_questions, :created_at)
+                        RETURNING id
+                        """
+                    ),
+                    {
+                        "student_id": student_id,
+                        "test_id": test_id,
+                        "score": score,
+                        "percentile": percentile,
+                        "correct_answers": correct,
+                        "total_questions": total,
+                        "created_at": created_at,
+                    },
+                ).scalar_one()
+            )
+        else:
+            result = conn.execute(
+                text(
+                    """
+                    INSERT INTO attempts (
+                        student_id, test_id, score, percentile, correct_answers, total_questions, created_at
+                    )
+                    VALUES (:student_id, :test_id, :score, :percentile, :correct_answers, :total_questions, :created_at)
+                    """
+                ),
+                {
+                    "student_id": student_id,
+                    "test_id": test_id,
+                    "score": score,
+                    "percentile": percentile,
+                    "correct_answers": correct,
+                    "total_questions": total,
+                    "created_at": created_at,
+                },
+            )
+            attempt_id = int(result.lastrowid or 0)
 
-    cursor.executemany(
-        """
-        INSERT INTO attempt_answers (attempt_id, question_id, selected_option, is_correct)
-        VALUES (?, ?, ?, ?)
-        """,
-        [(attempt_id, qid, opt, result) for qid, opt, result in details],
-    )
-    conn.commit()
-    conn.close()
+        conn.execute(
+            text(
+                """
+                INSERT INTO attempt_answers (attempt_id, question_id, selected_option, is_correct)
+                VALUES (:attempt_id, :question_id, :selected_option, :is_correct)
+                """
+            ),
+            [
+                {
+                    "attempt_id": attempt_id,
+                    "question_id": qid,
+                    "selected_option": opt,
+                    "is_correct": result,
+                }
+                for qid, opt, result in details
+            ],
+        )
 
     per_topic_scores = {
         topic: round((topic_hits.get(topic, 0) / total_q) * 100, 2)
@@ -701,84 +822,90 @@ def store_attempt(
 
 
 def get_student_attempts(student_id: int) -> pd.DataFrame:
-    conn = get_connection()
-    df = pd.read_sql_query(
-        """
-        SELECT a.id, t.test_name, a.score, a.percentile, a.correct_answers, a.total_questions, a.created_at
-        FROM attempts a
-        JOIN tests t ON t.id = a.test_id
-        WHERE a.student_id = ?
-        ORDER BY a.created_at DESC
-        """,
-        conn,
-        params=(student_id,),
-    )
-    conn.close()
+    engine = get_engine()
+    with engine.connect() as conn:
+        df = pd.read_sql_query(
+            text(
+                """
+                SELECT a.id, t.test_name, a.score, a.percentile, a.correct_answers, a.total_questions, a.created_at
+                FROM attempts a
+                JOIN tests t ON t.id = a.test_id
+                WHERE a.student_id = :student_id
+                ORDER BY a.created_at DESC
+                """
+            ),
+            conn,
+            params={"student_id": student_id},
+        )
     return df
 
 
 def get_leaderboard(limit: int = 50) -> pd.DataFrame:
-    conn = get_connection()
-    df = pd.read_sql_query(
-        """
-        WITH student_scores AS (
-            SELECT s.id AS student_id,
-                   s.full_name,
-                   s.github_url,
-                   COUNT(a.id) AS attempts_count,
-                   AVG(a.score) AS avg_score,
-                   MAX(a.score) AS best_score
-            FROM students s
-            LEFT JOIN attempts a ON a.student_id = s.id
-            GROUP BY s.id, s.full_name, s.github_url
+    engine = get_engine()
+    with engine.connect() as conn:
+        df = pd.read_sql_query(
+            text(
+                """
+                WITH student_scores AS (
+                    SELECT s.id AS student_id,
+                           s.full_name,
+                           s.github_url,
+                           COUNT(a.id) AS attempts_count,
+                           AVG(a.score) AS avg_score,
+                           MAX(a.score) AS best_score
+                    FROM students s
+                    LEFT JOIN attempts a ON a.student_id = s.id
+                    GROUP BY s.id, s.full_name, s.github_url
+                )
+                SELECT student_id, full_name, github_url, attempts_count,
+                       ROUND(COALESCE(avg_score, 0), 2) AS avg_score,
+                       ROUND(COALESCE(best_score, 0), 2) AS best_score
+                FROM student_scores
+                ORDER BY avg_score DESC, best_score DESC, attempts_count DESC, full_name ASC
+                LIMIT :limit
+                """
+            ),
+            conn,
+            params={"limit": limit},
         )
-        SELECT student_id, full_name, github_url, attempts_count,
-               ROUND(COALESCE(avg_score, 0), 2) AS avg_score,
-               ROUND(COALESCE(best_score, 0), 2) AS best_score
-        FROM student_scores
-        ORDER BY avg_score DESC, best_score DESC, attempts_count DESC, full_name ASC
-        LIMIT ?
-        """,
-        conn,
-        params=(limit,),
-    )
-    conn.close()
     if not df.empty:
         df.insert(0, "rank", range(1, len(df) + 1))
     return df
 
 
 def get_testwise_rankings(student_id: int) -> pd.DataFrame:
-    conn = get_connection()
-    df = pd.read_sql_query(
-        """
-        WITH latest AS (
-            SELECT a.student_id, a.test_id, MAX(a.created_at) AS latest_attempt
-            FROM attempts a
-            GROUP BY a.student_id, a.test_id
-        ),
-        scored AS (
-            SELECT t.test_name, s.full_name, a.student_id, a.score,
-                   ROW_NUMBER() OVER (
-                       PARTITION BY a.test_id
-                       ORDER BY a.score DESC, a.created_at ASC
-                   ) AS test_rank
-            FROM latest l
-            JOIN attempts a ON a.student_id = l.student_id
-                           AND a.test_id = l.test_id
-                           AND a.created_at = l.latest_attempt
-            JOIN students s ON s.id = a.student_id
-            JOIN tests t ON t.id = a.test_id
+    engine = get_engine()
+    with engine.connect() as conn:
+        df = pd.read_sql_query(
+            text(
+                """
+                WITH latest AS (
+                    SELECT a.student_id, a.test_id, MAX(a.created_at) AS latest_attempt
+                    FROM attempts a
+                    GROUP BY a.student_id, a.test_id
+                ),
+                scored AS (
+                    SELECT t.test_name, s.full_name, a.student_id, a.score,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY a.test_id
+                               ORDER BY a.score DESC, a.created_at ASC
+                           ) AS test_rank
+                    FROM latest l
+                    JOIN attempts a ON a.student_id = l.student_id
+                                   AND a.test_id = l.test_id
+                                   AND a.created_at = l.latest_attempt
+                    JOIN students s ON s.id = a.student_id
+                    JOIN tests t ON t.id = a.test_id
+                )
+                SELECT test_name, full_name, score, test_rank
+                FROM scored
+                WHERE student_id = :student_id
+                ORDER BY test_name
+                """
+            ),
+            conn,
+            params={"student_id": student_id},
         )
-        SELECT test_name, full_name, score, test_rank
-        FROM scored
-        WHERE student_id = ?
-        ORDER BY test_name
-        """,
-        conn,
-        params=(student_id,),
-    )
-    conn.close()
     return df
 
 
