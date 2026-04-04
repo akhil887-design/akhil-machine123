@@ -1,744 +1,1229 @@
-import streamlit as st
-import PyPDF2
-import re
-import io
-from collections import Counter
-import plotly.graph_objects as go
+import json
+import sqlite3
+from datetime import datetime
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+import pandas as pd
 import plotly.express as px
+import streamlit as st
 
-# Page configuration
-st.set_page_config(
-    page_title="AI Resume Scorer - SCMHRD",
-    page_icon="📊",
-    layout="wide",
-    initial_sidebar_state="expanded"
-)
+DB_PATH = Path("placement_app.db")
 
-# Custom CSS for SCMHRD colors
-st.markdown("""
-<style>
-    :root {
-        --scmhrd-maroon: #8B0000;
-        --scmhrd-red: #DC143C;
-        --scmhrd-gold: #D4AF37;
-        --scmhrd-white: #FFFFFF;
-        --scmhrd-light-gold: #F5E6D3;
-    }
-    
-    .main .block-container {
-        padding-top: 2rem;
-    }
-    
-    .stApp {
-        background: linear-gradient(135deg, #FAFAFA 0%, #F5F5F5 100%);
-    }
-    
-    h1 {
-        color: #8B0000;
-        font-weight: 700;
-        text-align: center;
-        margin-bottom: 0.5rem;
-    }
-    
-    h2 {
-        color: #8B0000;
-        font-weight: 600;
-        border-bottom: 2px solid #D4AF37;
-        padding-bottom: 0.5rem;
-    }
-    
-    h3 {
-        color: #DC143C;
-        font-weight: 600;
-    }
-    
-    .stButton>button {
-        background: linear-gradient(135deg, #8B0000 0%, #DC143C 100%);
-        color: white;
-        font-weight: 600;
-        border: none;
-        border-radius: 8px;
-        padding: 0.75rem 2rem;
-        transition: all 0.3s ease;
-    }
-    
-    .stButton>button:hover {
-        transform: translateY(-2px);
-        box-shadow: 0 4px 12px rgba(139, 0, 0, 0.3);
-    }
-    
-    .match-score-container {
-        text-align: center;
-        padding: 2rem;
-        background: white;
-        border-radius: 12px;
-        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.1);
-        margin: 2rem 0;
-    }
-    
-    .score-value {
-        font-size: 4rem;
-        font-weight: 700;
-        color: #8B0000;
-        margin: 0;
-    }
-    
-    .score-label {
-        font-size: 1.2rem;
-        color: #666;
-        margin-top: 0.5rem;
-    }
-    
-    .question-card {
-        background: linear-gradient(135deg, #F5E6D3 0%, #FFFFFF 100%);
-        border-left: 4px solid #D4AF37;
-        padding: 1.5rem;
-        border-radius: 8px;
-        margin: 1rem 0;
-        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
-    }
-    
-    .question-number {
-        display: inline-block;
-        background: #8B0000;
-        color: white;
-        width: 35px;
-        height: 35px;
-        border-radius: 50%;
-        text-align: center;
-        line-height: 35px;
-        font-weight: 700;
-        margin-right: 1rem;
-    }
-    
-    .question-text {
-        font-size: 1.05rem;
-        color: #2C3E50;
-        margin-bottom: 0.5rem;
-        font-weight: 500;
-    }
-    
-    .question-reason {
-        font-size: 0.9rem;
-        color: #7F8C8D;
-        font-style: italic;
-    }
-    
-    .header-container {
-        background: linear-gradient(135deg, #8B0000 0%, #DC143C 100%);
-        color: white;
-        padding: 2rem;
-        border-radius: 12px;
-        text-align: center;
-        margin-bottom: 2rem;
-        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.15);
-    }
-    
-    .header-title {
-        font-size: 2.5rem;
-        font-weight: 700;
-        margin-bottom: 0.5rem;
-    }
-    
-    .header-subtitle {
-        font-size: 1.1rem;
-        opacity: 0.95;
-    }
-    
-    .sidebar .stFileUploader {
-        margin-top: 1rem;
-    }
-    
-    .info-box {
-        background: #F5E6D3;
-        border-left: 4px solid #D4AF37;
-        padding: 1rem;
-        border-radius: 6px;
-        margin: 1rem 0;
-    }
-</style>
-""", unsafe_allow_html=True)
+TEST_BLUEPRINTS: Dict[str, Dict[str, object]] = {
+    "Aptitude": {
+        "description": "Quantitative, logical, and verbal reasoning practice.",
+        "duration_minutes": 20,
+        "max_questions": 10,
+    },
+    "Technical": {
+        "description": "Programming and computer-science fundamentals.",
+        "duration_minutes": 20,
+        "max_questions": 10,
+    },
+    "Psychometric": {
+        "description": "Personality and workplace behavior assessment.",
+        "duration_minutes": 15,
+        "max_questions": 10,
+    },
+}
 
-def extract_text_from_pdf(pdf_file):
-    """Extract text content from PDF file"""
-    try:
-        pdf_reader = PyPDF2.PdfReader(pdf_file)
-        text = ""
-        for page in pdf_reader.pages:
-            text += page.extract_text() + "\n"
-        return text
-    except Exception as e:
-        return f"Error reading PDF: {str(e)}"
-
-def extract_keywords(text):
-    """Extract important keywords from text"""
-    # Common skills and keywords
-    skills_patterns = [
-        r'\b(?:Python|Java|JavaScript|C\+\+|SQL|R|MATLAB|Excel|Tableau|Power BI)\b',
-        r'\b(?:Machine Learning|AI|Data Science|Analytics|Statistics)\b',
-        r'\b(?:Project Management|Leadership|Team Management|Strategy)\b',
-        r'\b(?:MBA|B\.Tech|B\.E\.|M\.S\.|Ph\.D\.)\b',
-        r'\b(?:\d+\+ years?|experience|experienced)\b',
-        r'\b(?:Communication|Presentation|Problem Solving|Critical Thinking)\b',
-    ]
-    
-    keywords = []
-    text_lower = text.lower()
-    
-    for pattern in skills_patterns:
-        matches = re.findall(pattern, text, re.IGNORECASE)
-        keywords.extend(matches)
-    
-    # Extract education degrees
-    education = re.findall(r'\b(?:Bachelor|Master|MBA|Ph\.D\.|B\.Tech|M\.Tech|B\.E\.|M\.E\.)\b', text, re.IGNORECASE)
-    keywords.extend(education)
-    
-    # Extract years of experience
-    experience_years = re.findall(r'\b\d+\+?\s*(?:years?|yrs?)\b', text, re.IGNORECASE)
-    keywords.extend(experience_years)
-    
-    return list(set(keywords))
-
-def calculate_match_score(resume_text, job_description):
-    """Calculate match percentage between resume and job description"""
-    resume_keywords = extract_keywords(resume_text)
-    job_keywords = extract_keywords(job_description)
-    
-    # Convert to lowercase for comparison
-    resume_keywords_lower = [kw.lower() for kw in resume_keywords]
-    job_keywords_lower = [kw.lower() for kw in job_keywords]
-    
-    # Find matching keywords
-    matching_keywords = set(resume_keywords_lower) & set(job_keywords_lower)
-    
-    # Calculate score based on keyword overlap
-    if len(job_keywords_lower) == 0:
-        return 0
-    
-    keyword_match_score = (len(matching_keywords) / len(set(job_keywords_lower))) * 100
-    
-    # Additional scoring based on text similarity
-    resume_words = set(resume_text.lower().split())
-    job_words = set(job_description.lower().split())
-    
-    # Remove common stop words
-    stop_words = {'the', 'a', 'an', 'and', 'or', 'but', 'in', 'on', 'at', 'to', 'for', 'of', 'with', 'by', 'is', 'are', 'was', 'were', 'be', 'been', 'have', 'has', 'had', 'do', 'does', 'did', 'will', 'would', 'should', 'could', 'may', 'might', 'must', 'can'}
-    resume_words = resume_words - stop_words
-    job_words = job_words - stop_words
-    
-    word_overlap = len(resume_words & job_words)
-    total_unique_job_words = len(job_words)
-    
-    if total_unique_job_words > 0:
-        word_match_score = (word_overlap / total_unique_job_words) * 100
-    else:
-        word_match_score = 0
-    
-    # Weighted average: 60% keyword match, 40% word overlap
-    final_score = (keyword_match_score * 0.6) + (word_match_score * 0.4)
-    
-    return min(100, max(0, round(final_score, 1)))
-
-def identify_gaps(resume_text, job_description):
-    """Identify gaps between resume and job description"""
-    resume_keywords = set([kw.lower() for kw in extract_keywords(resume_text)])
-    job_keywords = set([kw.lower() for kw in extract_keywords(job_description)])
-    
-    gaps = job_keywords - resume_keywords
-    
-    # Extract important requirements from job description
-    requirements = []
-    
-    # Look for requirement patterns
-    requirement_patterns = [
-        r'(?:required|must have|essential|mandatory)[:\s]+([^\.]+)',
-        r'(?:preferred|nice to have|desired)[:\s]+([^\.]+)',
-        r'(?:looking for|seeking)[:\s]+([^\.]+)',
-    ]
-    
-    for pattern in requirement_patterns:
-        matches = re.findall(pattern, job_description, re.IGNORECASE)
-        requirements.extend(matches)
-    
-    return list(gaps), requirements
-
-def generate_interview_questions(resume_text, job_description):
-    """Generate killer interview questions based on gaps"""
-    gaps, requirements = identify_gaps(resume_text, job_description)
-    
-    questions = []
-    
-    # Question 1: Based on missing skills/technologies
-    if gaps:
-        top_gaps = list(gaps)[:3]
-        gap_str = ', '.join(top_gaps)
-        questions.append({
-            'question': f"The job requires experience with {gap_str}. Can you walk me through a project where you've worked with similar technologies or skills?",
-            'reason': f"Addresses missing skills: {gap_str}"
-        })
-    
-    # Question 2: Based on experience level
-    experience_match = re.search(r'(\d+)\+?\s*(?:years?|yrs?)', job_description, re.IGNORECASE)
-    resume_experience = re.findall(r'(\d+)\+?\s*(?:years?|yrs?)', resume_text, re.IGNORECASE)
-    
-    if experience_match:
-        required_years = int(experience_match.group(1))
-        if resume_experience:
-            resume_years = max([int(m[0]) for m in resume_experience] if isinstance(resume_experience[0], tuple) else [int(resume_experience[0])])
-            if resume_years < required_years:
-                questions.append({
-                    'question': f"This role typically requires {required_years}+ years of experience. How do you plan to bridge the experience gap and what unique value can you bring despite having less experience?",
-                    'reason': f"Experience gap: {required_years} years required"
-                })
-    
-    # Question 3: Based on specific requirements
-    if requirements:
-        req_text = requirements[0][:100] if requirements else "key requirements"
-        questions.append({
-            'question': f"One of the key requirements for this role is: '{req_text}'. Can you provide a specific example from your past experience that demonstrates your capability in this area?",
-            'reason': "Addresses specific job requirement"
-        })
-    
-    # Fill remaining slots with generic but relevant questions
-    while len(questions) < 3:
-        if len(questions) == 0:
-            questions.append({
-                'question': "What specific skills or experiences from your background do you believe make you a strong fit for this role, and how do they align with our requirements?",
-                'reason': "General alignment question"
-            })
-        elif len(questions) == 1:
-            questions.append({
-                'question': "Can you describe a challenging project or situation where you had to quickly learn new skills or adapt to new requirements? How did you approach it?",
-                'reason': "Learning agility and adaptability"
-            })
-        else:
-            questions.append({
-                'question': "What are the top 3 areas where you see yourself needing to grow or develop further to excel in this role?",
-                'reason': "Self-awareness and growth mindset"
-            })
-    
-    return questions[:3]
-
-def analyze_skill_categories(resume_text, job_description):
-    """Analyze skills across 5 categories and return scores (0-100)"""
-    text_lower_resume = resume_text.lower()
-    text_lower_job = job_description.lower()
-    
-    # Define keywords for each category
-    categories = {
-        'Strategic Thinking': {
-            'keywords': ['strategy', 'strategic', 'planning', 'vision', 'roadmap', 'framework', 
-                       'analysis', 'analytical', 'problem solving', 'critical thinking', 
-                       'decision making', 'consulting', 'business case', 'scenario', 'forecast'],
-            'resume_score': 0,
-            'job_score': 0
+QUESTION_BANK: Dict[str, List[Dict[str, object]]] = {
+    "Aptitude": [
+        {
+            "question_text": "If a train covers 180 km in 3 hours, what is its average speed?",
+            "options": ["50 km/h", "55 km/h", "60 km/h", "65 km/h"],
+            "correct_option": 2,
+            "difficulty": "Easy",
+            "topic": "Speed",
         },
-        'Technical Skills': {
-            'keywords': ['python', 'java', 'javascript', 'sql', 'excel', 'tableau', 'power bi',
-                       'machine learning', 'ai', 'data science', 'analytics', 'programming',
-                       'software', 'technology', 'technical', 'coding', 'development', 'r', 'matlab'],
-            'resume_score': 0,
-            'job_score': 0
+        {
+            "question_text": "What is 25% of 480?",
+            "options": ["100", "110", "120", "130"],
+            "correct_option": 2,
+            "difficulty": "Easy",
+            "topic": "Percentages",
         },
-        'Leadership': {
-            'keywords': ['lead', 'leadership', 'team', 'manage', 'management', 'mentor', 'mentoring',
-                       'coach', 'coaching', 'direct', 'supervise', 'oversee', 'responsible',
-                       'initiative', 'drive', 'influence', 'stakeholder', 'cross-functional'],
-            'resume_score': 0,
-            'job_score': 0
+        {
+            "question_text": "Choose the next number in the series: 3, 6, 12, 24, ?",
+            "options": ["36", "42", "48", "54"],
+            "correct_option": 2,
+            "difficulty": "Easy",
+            "topic": "Series",
         },
-        'Communication': {
-            'keywords': ['communication', 'present', 'presentation', 'presented', 'write', 'writing',
-                       'written', 'speak', 'speaking', 'articulate', 'negotiate', 'negotiation',
-                       'collaborate', 'collaboration', 'stakeholder', 'client', 'customer',
-                       'report', 'reporting', 'documentation', 'document'],
-            'resume_score': 0,
-            'job_score': 0
+        {
+            "question_text": "A sum becomes 2 times in 5 years at simple interest. In how many years will it become 3 times?",
+            "options": ["8 years", "10 years", "12 years", "15 years"],
+            "correct_option": 1,
+            "difficulty": "Medium",
+            "topic": "Simple Interest",
         },
-        'Industry Knowledge': {
-            'keywords': ['industry', 'sector', 'domain', 'expertise', 'experience', 'knowledge',
-                       'understanding', 'familiar', 'proficient', 'expert', 'specialist',
-                       'certification', 'certified', 'accreditation', 'mba', 'degree', 'education'],
-            'resume_score': 0,
-            'job_score': 0
-        }
-    }
-    
-    # Calculate scores for each category
-    for category, data in categories.items():
-        keywords = data['keywords']
-        
-        # Count matches in resume
-        resume_matches = sum(1 for kw in keywords if kw in text_lower_resume)
-        resume_score = min(100, (resume_matches / len(keywords)) * 100 * 2)  # Scale up
-        
-        # Count matches in job description
-        job_matches = sum(1 for kw in keywords if kw in text_lower_job)
-        job_score = min(100, (job_matches / len(keywords)) * 100 * 2)  # Scale up
-        
-        categories[category]['resume_score'] = round(resume_score, 1)
-        categories[category]['job_score'] = round(job_score, 1)
-    
-    return categories
+        {
+            "question_text": "Find the odd one out: 2, 3, 5, 9, 11",
+            "options": ["2", "3", "9", "11"],
+            "correct_option": 2,
+            "difficulty": "Easy",
+            "topic": "Logic",
+        },
+        {
+            "question_text": "If the ratio of boys to girls is 7:5 and total students are 60, how many girls are there?",
+            "options": ["20", "24", "25", "28"],
+            "correct_option": 2,
+            "difficulty": "Medium",
+            "topic": "Ratio",
+        },
+        {
+            "question_text": "Choose the synonym of 'Meticulous'.",
+            "options": ["Careless", "Detailed", "Quick", "Rude"],
+            "correct_option": 1,
+            "difficulty": "Easy",
+            "topic": "Verbal",
+        },
+        {
+            "question_text": "A can do a work in 12 days, B in 18 days. How many days if they work together?",
+            "options": ["6.8 days", "7.2 days", "7.5 days", "8.0 days"],
+            "correct_option": 1,
+            "difficulty": "Medium",
+            "topic": "Time and Work",
+        },
+        {
+            "question_text": "If all roses are flowers and some flowers are red, which conclusion is definitely true?",
+            "options": [
+                "All roses are red",
+                "Some roses may be red",
+                "No roses are red",
+                "All red things are roses",
+            ],
+            "correct_option": 1,
+            "difficulty": "Medium",
+            "topic": "Syllogism",
+        },
+        {
+            "question_text": "What is the compound interest on 1000 at 10% for 2 years?",
+            "options": ["200", "210", "220", "230"],
+            "correct_option": 1,
+            "difficulty": "Medium",
+            "topic": "Compound Interest",
+        },
+        {
+            "question_text": "Find missing term: AZ, BY, CX, ?",
+            "options": ["DW", "DX", "EV", "FV"],
+            "correct_option": 0,
+            "difficulty": "Medium",
+            "topic": "Pattern",
+        },
+        {
+            "question_text": "If 4x + 3 = 27, x = ?",
+            "options": ["5", "6", "7", "8"],
+            "correct_option": 1,
+            "difficulty": "Easy",
+            "topic": "Algebra",
+        },
+    ],
+    "Technical": [
+        {
+            "question_text": "What is the output type of len([1, 2, 3]) in Python?",
+            "options": ["str", "int", "list", "float"],
+            "correct_option": 1,
+            "difficulty": "Easy",
+            "topic": "Python",
+        },
+        {
+            "question_text": "Which data structure uses FIFO ordering?",
+            "options": ["Stack", "Queue", "Tree", "Graph"],
+            "correct_option": 1,
+            "difficulty": "Easy",
+            "topic": "DSA",
+        },
+        {
+            "question_text": "Which SQL clause is used to filter grouped data?",
+            "options": ["WHERE", "GROUP BY", "HAVING", "ORDER BY"],
+            "correct_option": 2,
+            "difficulty": "Medium",
+            "topic": "SQL",
+        },
+        {
+            "question_text": "What is the time complexity of binary search in a sorted array?",
+            "options": ["O(n)", "O(log n)", "O(n log n)", "O(1)"],
+            "correct_option": 1,
+            "difficulty": "Easy",
+            "topic": "Algorithms",
+        },
+        {
+            "question_text": "In OOP, which principle allows using a common interface for different types?",
+            "options": ["Encapsulation", "Inheritance", "Polymorphism", "Abstraction"],
+            "correct_option": 2,
+            "difficulty": "Medium",
+            "topic": "OOP",
+        },
+        {
+            "question_text": "Which HTTP method is idempotent?",
+            "options": ["POST", "PATCH", "GET", "CONNECT"],
+            "correct_option": 2,
+            "difficulty": "Medium",
+            "topic": "Web",
+        },
+        {
+            "question_text": "Git command to create a new branch and switch to it:",
+            "options": ["git branch -n", "git switch -c", "git checkout", "git init -b"],
+            "correct_option": 1,
+            "difficulty": "Easy",
+            "topic": "Git",
+        },
+        {
+            "question_text": "Which normalization form removes transitive dependencies?",
+            "options": ["1NF", "2NF", "3NF", "BCNF"],
+            "correct_option": 2,
+            "difficulty": "Hard",
+            "topic": "DBMS",
+        },
+        {
+            "question_text": "What does REST stand for?",
+            "options": [
+                "Remote Execution Standard Transfer",
+                "Representational State Transfer",
+                "Reliable Service Transport",
+                "Resource Session Tracking",
+            ],
+            "correct_option": 1,
+            "difficulty": "Easy",
+            "topic": "Web",
+        },
+        {
+            "question_text": "Which statement about Python tuples is correct?",
+            "options": [
+                "Tuples are mutable",
+                "Tuples are unordered like sets",
+                "Tuples are immutable",
+                "Tuples cannot hold mixed data types",
+            ],
+            "correct_option": 2,
+            "difficulty": "Easy",
+            "topic": "Python",
+        },
+        {
+            "question_text": "Which index improves search speed but may slow inserts?",
+            "options": ["Primary key only", "Database view", "B-tree index", "Trigger"],
+            "correct_option": 2,
+            "difficulty": "Medium",
+            "topic": "DBMS",
+        },
+        {
+            "question_text": "In networking, what does DNS primarily do?",
+            "options": [
+                "Encrypt data packets",
+                "Map domain names to IP addresses",
+                "Route packets between routers",
+                "Allocate MAC addresses",
+            ],
+            "correct_option": 1,
+            "difficulty": "Easy",
+            "topic": "Networks",
+        },
+    ],
+    "Psychometric": [
+        {
+            "question_text": "When deadlines are tight, I stay calm and organize tasks before acting.",
+            "options": [
+                "Strongly Disagree",
+                "Disagree",
+                "Neutral",
+                "Agree",
+                "Strongly Agree",
+            ],
+            "correct_option": 3,
+            "difficulty": "N/A",
+            "topic": "Emotional Stability",
+        },
+        {
+            "question_text": "I enjoy collaborating with people from different backgrounds.",
+            "options": [
+                "Strongly Disagree",
+                "Disagree",
+                "Neutral",
+                "Agree",
+                "Strongly Agree",
+            ],
+            "correct_option": 4,
+            "difficulty": "N/A",
+            "topic": "Teamwork",
+        },
+        {
+            "question_text": "I prefer planning my week with clear milestones and priorities.",
+            "options": [
+                "Strongly Disagree",
+                "Disagree",
+                "Neutral",
+                "Agree",
+                "Strongly Agree",
+            ],
+            "correct_option": 4,
+            "difficulty": "N/A",
+            "topic": "Conscientiousness",
+        },
+        {
+            "question_text": "I am comfortable making decisions with limited information.",
+            "options": [
+                "Strongly Disagree",
+                "Disagree",
+                "Neutral",
+                "Agree",
+                "Strongly Agree",
+            ],
+            "correct_option": 3,
+            "difficulty": "N/A",
+            "topic": "Decision Making",
+        },
+        {
+            "question_text": "I actively seek feedback and use it to improve my work.",
+            "options": [
+                "Strongly Disagree",
+                "Disagree",
+                "Neutral",
+                "Agree",
+                "Strongly Agree",
+            ],
+            "correct_option": 4,
+            "difficulty": "N/A",
+            "topic": "Growth Mindset",
+        },
+        {
+            "question_text": "I usually finish assignments well before the deadline.",
+            "options": [
+                "Strongly Disagree",
+                "Disagree",
+                "Neutral",
+                "Agree",
+                "Strongly Agree",
+            ],
+            "correct_option": 3,
+            "difficulty": "N/A",
+            "topic": "Reliability",
+        },
+        {
+            "question_text": "In conflicts, I first try to understand the other person's perspective.",
+            "options": [
+                "Strongly Disagree",
+                "Disagree",
+                "Neutral",
+                "Agree",
+                "Strongly Agree",
+            ],
+            "correct_option": 4,
+            "difficulty": "N/A",
+            "topic": "Conflict Management",
+        },
+        {
+            "question_text": "I adapt quickly when team priorities change unexpectedly.",
+            "options": [
+                "Strongly Disagree",
+                "Disagree",
+                "Neutral",
+                "Agree",
+                "Strongly Agree",
+            ],
+            "correct_option": 3,
+            "difficulty": "N/A",
+            "topic": "Adaptability",
+        },
+        {
+            "question_text": "I can communicate complex ideas in a simple way.",
+            "options": [
+                "Strongly Disagree",
+                "Disagree",
+                "Neutral",
+                "Agree",
+                "Strongly Agree",
+            ],
+            "correct_option": 3,
+            "difficulty": "N/A",
+            "topic": "Communication",
+        },
+        {
+            "question_text": "I stay motivated even when initial attempts fail.",
+            "options": [
+                "Strongly Disagree",
+                "Disagree",
+                "Neutral",
+                "Agree",
+                "Strongly Agree",
+            ],
+            "correct_option": 4,
+            "difficulty": "N/A",
+            "topic": "Resilience",
+        },
+        {
+            "question_text": "I often volunteer for leadership responsibilities in group tasks.",
+            "options": [
+                "Strongly Disagree",
+                "Disagree",
+                "Neutral",
+                "Agree",
+                "Strongly Agree",
+            ],
+            "correct_option": 3,
+            "difficulty": "N/A",
+            "topic": "Leadership",
+        },
+        {
+            "question_text": "I reflect on what went well and what can improve after every major task.",
+            "options": [
+                "Strongly Disagree",
+                "Disagree",
+                "Neutral",
+                "Agree",
+                "Strongly Agree",
+            ],
+            "correct_option": 4,
+            "difficulty": "N/A",
+            "topic": "Self Awareness",
+        },
+    ],
+}
 
-def create_radar_chart(categories):
-    """Create a Plotly radar chart comparing resume vs job requirements"""
-    category_names = list(categories.keys())
-    resume_scores = [categories[cat]['resume_score'] for cat in category_names]
-    job_scores = [categories[cat]['job_score'] for cat in category_names]
-    
-    fig = go.Figure()
-    
-    # Add resume trace
-    fig.add_trace(go.Scatterpolar(
-        r=resume_scores + [resume_scores[0]],  # Close the polygon
-        theta=category_names + [category_names[0]],
-        fill='toself',
-        name='Your Resume',
-        line_color='#8B0000',
-        fillcolor='rgba(139, 0, 0, 0.3)'
-    ))
-    
-    # Add job requirements trace
-    fig.add_trace(go.Scatterpolar(
-        r=job_scores + [job_scores[0]],  # Close the polygon
-        theta=category_names + [category_names[0]],
-        fill='toself',
-        name='Job Requirements',
-        line_color='#D4AF37',
-        fillcolor='rgba(212, 175, 55, 0.3)'
-    ))
-    
-    fig.update_layout(
-        polar=dict(
-            radialaxis=dict(
-                visible=True,
-                range=[0, 100],
-                tickfont=dict(size=10),
-                tickcolor='#666'
-            ),
-            angularaxis=dict(
-                tickfont=dict(size=11, color='#8B0000'),
-                rotation=90
-            )
-        ),
-        showlegend=True,
-        legend=dict(
-            orientation="h",
-            yanchor="bottom",
-            y=1.02,
-            xanchor="right",
-            x=1,
-            font=dict(size=12)
-        ),
-        height=500,
-        margin=dict(l=50, r=50, t=50, b=50),
-        paper_bgcolor='white',
-        plot_bgcolor='white'
+
+def get_connection() -> sqlite3.Connection:
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def initialize_database() -> None:
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS students (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            full_name TEXT NOT NULL,
+            email TEXT NOT NULL UNIQUE,
+            github_url TEXT,
+            campus TEXT,
+            department TEXT,
+            passcode TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )
+        """
     )
-    
-    return fig
 
-def generate_gap_analysis(categories, resume_text, job_description):
-    """Generate immediate fixes and long-term learning recommendations"""
-    immediate_fixes = []
-    long_term_learning = []
-    
-    # Analyze gaps for each category
-    for category, data in categories.items():
-        resume_score = data['resume_score']
-        job_score = data['job_score']
-        gap = job_score - resume_score
-        
-        if gap > 20:  # Significant gap
-            if category == 'Strategic Thinking':
-                immediate_fixes.append("Add strategic planning examples and frameworks to your resume")
-                long_term_learning.append("Take courses in strategic management and business analysis")
-            elif category == 'Technical Skills':
-                immediate_fixes.append("Highlight specific technical tools and software you've used")
-                long_term_learning.append("Enroll in technical certification programs relevant to the role")
-            elif category == 'Leadership':
-                immediate_fixes.append("Quantify leadership experiences (team size, projects led)")
-                long_term_learning.append("Seek leadership opportunities in current role or volunteer work")
-            elif category == 'Communication':
-                immediate_fixes.append("Add examples of presentations, reports, or client interactions")
-                long_term_learning.append("Join Toastmasters or take communication skills workshops")
-            elif category == 'Industry Knowledge':
-                immediate_fixes.append("Include industry-specific terminology and domain expertise")
-                long_term_learning.append("Read industry publications and attend relevant conferences")
-        elif gap > 10:  # Moderate gap
-            if category == 'Strategic Thinking':
-                immediate_fixes.append("Emphasize problem-solving and analytical achievements")
-            elif category == 'Technical Skills':
-                immediate_fixes.append("List specific technical skills more prominently")
-            elif category == 'Leadership':
-                immediate_fixes.append("Add more leadership and team collaboration examples")
-            elif category == 'Communication':
-                immediate_fixes.append("Highlight communication achievements and stakeholder management")
-            elif category == 'Industry Knowledge':
-                immediate_fixes.append("Showcase industry-specific experience and certifications")
-    
-    # Extract specific missing skills from job description
-    gaps, requirements = identify_gaps(resume_text, job_description)
-    if gaps:
-        top_gaps = list(gaps)[:3]
-        immediate_fixes.append(f"Add keywords: {', '.join(top_gaps)}")
-        long_term_learning.append(f"Develop expertise in: {', '.join(top_gaps)}")
-    
-    # Ensure we have at least some recommendations
-    if not immediate_fixes:
-        immediate_fixes.append("Review and optimize resume formatting for ATS compatibility")
-        immediate_fixes.append("Quantify achievements with specific metrics and numbers")
-    
-    if not long_term_learning:
-        long_term_learning.append("Continue building domain expertise through projects and courses")
-        long_term_learning.append("Network with professionals in your target industry")
-    
-    return immediate_fixes[:5], long_term_learning[:5]  # Limit to top 5 each
-
-def create_mind_map_mermaid(immediate_fixes, long_term_learning):
-    """Create a Mermaid mind map diagram"""
-    # Clean text for Mermaid (remove special characters that might break the diagram)
-    def clean_text(text, max_len=30):
-        # Truncate and clean
-        text = text[:max_len] if len(text) > max_len else text
-        # Replace problematic characters
-        text = text.replace('"', "'").replace('\n', ' ').replace(':', '-')
-        return text.strip()
-    
-    fix1 = clean_text(immediate_fixes[0] if immediate_fixes else "Optimize resume")
-    fix2 = clean_text(immediate_fixes[1] if len(immediate_fixes) > 1 else "Add keywords")
-    fix3 = clean_text(immediate_fixes[2] if len(immediate_fixes) > 2 else "Enhance skills")
-    
-    learn1 = clean_text(long_term_learning[0] if long_term_learning else "Build expertise")
-    learn2 = clean_text(long_term_learning[1] if len(long_term_learning) > 1 else "Develop skills")
-    learn3 = clean_text(long_term_learning[2] if len(long_term_learning) > 2 else "Network & grow")
-    
-    mermaid_code = f"""```mermaid
-mindmap
-  root((Gap Analysis))
-    Immediate Fixes
-      Fix1
-        {fix1}
-      Fix2
-        {fix2}
-      Fix3
-        {fix3}
-    Long-term Learning
-      Learning1
-        {learn1}
-      Learning2
-        {learn2}
-      Learning3
-        {learn3}
-```"""
-    return mermaid_code
-
-def main():
-    # Header
-    st.markdown("""
-    <div class="header-container">
-        <div class="header-title">📊 AI Resume Scorer</div>
-        <div class="header-subtitle">Professional Resume Analysis & Interview Preparation</div>
-    </div>
-    """, unsafe_allow_html=True)
-    
-    # Sidebar for PDF Upload
-    with st.sidebar:
-        st.markdown("### 📄 Upload Resume")
-        st.markdown("---")
-        
-        uploaded_file = st.file_uploader(
-            "Choose a PDF file",
-            type=['pdf'],
-            help="Upload your resume in PDF format (max 16MB)"
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS tests (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            test_name TEXT NOT NULL UNIQUE,
+            description TEXT NOT NULL,
+            duration_minutes INTEGER NOT NULL,
+            max_questions INTEGER NOT NULL
         )
-        
-        if uploaded_file is not None:
-            st.success(f"✅ File uploaded: **{uploaded_file.name}**")
-            st.info(f"📊 File size: {uploaded_file.size / 1024:.2f} KB")
-        else:
-            st.info("👆 Please upload your resume PDF")
-        
-        st.markdown("---")
-        st.markdown("""
-        <div class="info-box">
-            <strong>💡 Tips:</strong><br>
-            • Upload a well-formatted PDF resume<br>
-            • Ensure text is selectable (not scanned image)<br>
-            • Include relevant skills and experience
-        </div>
-        """, unsafe_allow_html=True)
-    
-    # Main content area
-    col1, col2 = st.columns([1, 1])
-    
-    with col1:
-        st.markdown("### 📝 Job Description")
-        job_description = st.text_area(
-            "Paste the job description here (e.g., from McKinsey, HUL, or any company)...",
-            height=400,
-            placeholder="Enter the complete job description including requirements, responsibilities, and qualifications...",
-            help="Paste the full job description for accurate matching"
+        """
+    )
+
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS questions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            test_id INTEGER NOT NULL,
+            question_text TEXT NOT NULL,
+            options_json TEXT NOT NULL,
+            correct_option INTEGER NOT NULL,
+            difficulty TEXT NOT NULL,
+            topic TEXT NOT NULL,
+            FOREIGN KEY(test_id) REFERENCES tests(id)
         )
-    
-    with col2:
-        st.markdown("### 🎯 Analysis Results")
-        
-        if uploaded_file is not None and job_description.strip():
-            if st.button("🚀 Analyze Resume", type="primary", use_container_width=True):
-                with st.spinner("Analyzing resume and generating insights..."):
-                    # Extract text from PDF
-                    resume_text = extract_text_from_pdf(uploaded_file)
-                    
-                    if resume_text.startswith("Error"):
-                        st.error(f"❌ {resume_text}")
-                    else:
-                        # Calculate match score
-                        match_score = calculate_match_score(resume_text, job_description)
-                        
-                        # Generate interview questions
-                        interview_questions = generate_interview_questions(resume_text, job_description)
-                        
-                        # Analyze skill categories for gap analysis
-                        skill_categories = analyze_skill_categories(resume_text, job_description)
-                        
-                        # Generate gap analysis
-                        immediate_fixes, long_term_learning = generate_gap_analysis(skill_categories, resume_text, job_description)
-                        
-                        # Store results in session state
-                        st.session_state['match_score'] = match_score
-                        st.session_state['interview_questions'] = interview_questions
-                        st.session_state['resume_text'] = resume_text
-                        st.session_state['skill_categories'] = skill_categories
-                        st.session_state['immediate_fixes'] = immediate_fixes
-                        st.session_state['long_term_learning'] = long_term_learning
-                        
-                        st.rerun()
-            
-            # Display results if available
-            if 'match_score' in st.session_state:
-                st.markdown("---")
-                
-                # Match Score Display
-                score = st.session_state['match_score']
-                score_color = "#D4AF37" if score >= 70 else "#FF6B6B" if score >= 50 else "#8B0000"
-                
-                st.markdown(f"""
-                <div class="match-score-container">
-                    <div class="score-value" style="color: {score_color};">{score}%</div>
-                    <div class="score-label">Match Score</div>
-                </div>
-                """, unsafe_allow_html=True)
-                
-                # Progress bar
-                st.progress(score / 100)
-                
-                # Score interpretation
-                if score >= 70:
-                    st.success("🎉 Excellent match! Your resume aligns well with the job requirements.")
-                elif score >= 50:
-                    st.warning("⚠️ Moderate match. Consider highlighting more relevant skills and experiences.")
+        """
+    )
+
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS attempts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            student_id INTEGER NOT NULL,
+            test_id INTEGER NOT NULL,
+            score REAL NOT NULL,
+            percentile REAL NOT NULL,
+            correct_answers INTEGER NOT NULL,
+            total_questions INTEGER NOT NULL,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY(student_id) REFERENCES students(id),
+            FOREIGN KEY(test_id) REFERENCES tests(id)
+        )
+        """
+    )
+
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS attempt_answers (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            attempt_id INTEGER NOT NULL,
+            question_id INTEGER NOT NULL,
+            selected_option INTEGER NOT NULL,
+            is_correct INTEGER NOT NULL,
+            FOREIGN KEY(attempt_id) REFERENCES attempts(id),
+            FOREIGN KEY(question_id) REFERENCES questions(id)
+        )
+        """
+    )
+
+    conn.commit()
+    seed_tests(conn)
+    seed_questions(conn)
+    conn.close()
+
+
+def seed_tests(conn: sqlite3.Connection) -> None:
+    cursor = conn.cursor()
+    existing = {
+        row["test_name"]: row["id"] for row in cursor.execute("SELECT id, test_name FROM tests")
+    }
+
+    for test_name, data in TEST_BLUEPRINTS.items():
+        if test_name not in existing:
+            cursor.execute(
+                """
+                INSERT INTO tests (test_name, description, duration_minutes, max_questions)
+                VALUES (?, ?, ?, ?)
+                """,
+                (
+                    test_name,
+                    str(data["description"]),
+                    int(data["duration_minutes"]),
+                    int(data["max_questions"]),
+                ),
+            )
+    conn.commit()
+
+
+def seed_questions(conn: sqlite3.Connection) -> None:
+    cursor = conn.cursor()
+    test_id_by_name = {
+        row["test_name"]: row["id"] for row in cursor.execute("SELECT id, test_name FROM tests")
+    }
+
+    existing_counts = {
+        row["test_id"]: row["count"]
+        for row in cursor.execute("SELECT test_id, COUNT(*) AS count FROM questions GROUP BY test_id")
+    }
+
+    for test_name, questions in QUESTION_BANK.items():
+        test_id = test_id_by_name[test_name]
+        if existing_counts.get(test_id, 0) > 0:
+            continue
+
+        for q in questions:
+            cursor.execute(
+                """
+                INSERT INTO questions (
+                    test_id, question_text, options_json, correct_option, difficulty, topic
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    test_id,
+                    str(q["question_text"]),
+                    json.dumps(q["options"]),
+                    int(q["correct_option"]),
+                    str(q["difficulty"]),
+                    str(q["topic"]),
+                ),
+            )
+    conn.commit()
+
+
+def get_tests() -> pd.DataFrame:
+    conn = get_connection()
+    df = pd.read_sql_query(
+        """
+        SELECT t.id, t.test_name, t.description, t.duration_minutes, t.max_questions,
+               COUNT(q.id) AS question_bank_size
+        FROM tests t
+        LEFT JOIN questions q ON q.test_id = t.id
+        GROUP BY t.id, t.test_name, t.description, t.duration_minutes, t.max_questions
+        ORDER BY t.test_name
+        """,
+        conn,
+    )
+    conn.close()
+    return df
+
+
+def create_student(
+    full_name: str,
+    email: str,
+    passcode: str,
+    github_url: str,
+    campus: str,
+    department: str,
+) -> Tuple[bool, str]:
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute(
+            """
+            INSERT INTO students (full_name, email, github_url, campus, department, passcode, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                full_name.strip(),
+                email.strip().lower(),
+                github_url.strip(),
+                campus.strip(),
+                department.strip(),
+                passcode.strip(),
+                datetime.utcnow().isoformat(),
+            ),
+        )
+        conn.commit()
+    except sqlite3.IntegrityError:
+        conn.close()
+        return False, "This email is already registered. Please log in."
+    conn.close()
+    return True, "Registration completed."
+
+
+def authenticate_student(email: str, passcode: str) -> Optional[Dict[str, object]]:
+    conn = get_connection()
+    cursor = conn.cursor()
+    row = cursor.execute(
+        """
+        SELECT id, full_name, email, github_url, campus, department
+        FROM students
+        WHERE email = ? AND passcode = ?
+        """,
+        (email.strip().lower(), passcode.strip()),
+    ).fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def get_questions_for_test(test_id: int, limit: int) -> List[Dict[str, object]]:
+    conn = get_connection()
+    cursor = conn.cursor()
+    rows = cursor.execute(
+        """
+        SELECT id, question_text, options_json, correct_option, difficulty, topic
+        FROM questions
+        WHERE test_id = ?
+        ORDER BY RANDOM()
+        LIMIT ?
+        """,
+        (test_id, limit),
+    ).fetchall()
+    conn.close()
+
+    prepared = []
+    for row in rows:
+        prepared.append(
+            {
+                "id": row["id"],
+                "question_text": row["question_text"],
+                "options": json.loads(row["options_json"]),
+                "correct_option": row["correct_option"],
+                "difficulty": row["difficulty"],
+                "topic": row["topic"],
+            }
+        )
+    return prepared
+
+
+def calculate_percentile(conn: sqlite3.Connection, test_id: int, score: float) -> float:
+    cursor = conn.cursor()
+    rows = cursor.execute(
+        "SELECT score FROM attempts WHERE test_id = ?", (test_id,)
+    ).fetchall()
+    if not rows:
+        return 100.0
+    below_or_equal = sum(1 for row in rows if float(row["score"]) <= score)
+    return round((below_or_equal / len(rows)) * 100, 2)
+
+
+def store_attempt(
+    student_id: int,
+    test_id: int,
+    answers: Dict[int, int],
+    questions: List[Dict[str, object]],
+) -> Dict[str, float]:
+    correct = 0
+    total = len(questions)
+    details = []
+    topic_hits: Dict[str, int] = {}
+    topic_totals: Dict[str, int] = {}
+
+    for q in questions:
+        question_id = int(q["id"])
+        selected_option = int(answers.get(question_id, -1))
+        is_correct = selected_option == int(q["correct_option"])
+        if is_correct:
+            correct += 1
+        details.append((question_id, selected_option, 1 if is_correct else 0))
+
+        topic = str(q["topic"])
+        topic_totals[topic] = topic_totals.get(topic, 0) + 1
+        if is_correct:
+            topic_hits[topic] = topic_hits.get(topic, 0) + 1
+
+    score = round((correct / total) * 100, 2) if total else 0.0
+    conn = get_connection()
+    cursor = conn.cursor()
+    percentile = calculate_percentile(conn, test_id, score)
+
+    cursor.execute(
+        """
+        INSERT INTO attempts (student_id, test_id, score, percentile, correct_answers, total_questions, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (student_id, test_id, score, percentile, correct, total, datetime.utcnow().isoformat()),
+    )
+    attempt_id = cursor.lastrowid
+
+    cursor.executemany(
+        """
+        INSERT INTO attempt_answers (attempt_id, question_id, selected_option, is_correct)
+        VALUES (?, ?, ?, ?)
+        """,
+        [(attempt_id, qid, opt, result) for qid, opt, result in details],
+    )
+    conn.commit()
+    conn.close()
+
+    per_topic_scores = {
+        topic: round((topic_hits.get(topic, 0) / total_q) * 100, 2)
+        for topic, total_q in topic_totals.items()
+    }
+
+    return {
+        "score": score,
+        "percentile": percentile,
+        "correct": float(correct),
+        "total": float(total),
+        "attempt_id": float(attempt_id),
+        "per_topic_scores": per_topic_scores,
+    }
+
+
+def get_student_attempts(student_id: int) -> pd.DataFrame:
+    conn = get_connection()
+    df = pd.read_sql_query(
+        """
+        SELECT a.id, t.test_name, a.score, a.percentile, a.correct_answers, a.total_questions, a.created_at
+        FROM attempts a
+        JOIN tests t ON t.id = a.test_id
+        WHERE a.student_id = ?
+        ORDER BY a.created_at DESC
+        """,
+        conn,
+        params=(student_id,),
+    )
+    conn.close()
+    return df
+
+
+def get_leaderboard(limit: int = 50) -> pd.DataFrame:
+    conn = get_connection()
+    df = pd.read_sql_query(
+        """
+        WITH student_scores AS (
+            SELECT s.id AS student_id,
+                   s.full_name,
+                   s.github_url,
+                   COUNT(a.id) AS attempts_count,
+                   AVG(a.score) AS avg_score,
+                   MAX(a.score) AS best_score
+            FROM students s
+            LEFT JOIN attempts a ON a.student_id = s.id
+            GROUP BY s.id, s.full_name, s.github_url
+        )
+        SELECT student_id, full_name, github_url, attempts_count,
+               ROUND(COALESCE(avg_score, 0), 2) AS avg_score,
+               ROUND(COALESCE(best_score, 0), 2) AS best_score
+        FROM student_scores
+        ORDER BY avg_score DESC, best_score DESC, attempts_count DESC, full_name ASC
+        LIMIT ?
+        """,
+        conn,
+        params=(limit,),
+    )
+    conn.close()
+    if not df.empty:
+        df.insert(0, "rank", range(1, len(df) + 1))
+    return df
+
+
+def get_testwise_rankings(student_id: int) -> pd.DataFrame:
+    conn = get_connection()
+    df = pd.read_sql_query(
+        """
+        WITH latest AS (
+            SELECT a.student_id, a.test_id, MAX(a.created_at) AS latest_attempt
+            FROM attempts a
+            GROUP BY a.student_id, a.test_id
+        ),
+        scored AS (
+            SELECT t.test_name, s.full_name, a.student_id, a.score,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY a.test_id
+                       ORDER BY a.score DESC, a.created_at ASC
+                   ) AS test_rank
+            FROM latest l
+            JOIN attempts a ON a.student_id = l.student_id
+                           AND a.test_id = l.test_id
+                           AND a.created_at = l.latest_attempt
+            JOIN students s ON s.id = a.student_id
+            JOIN tests t ON t.id = a.test_id
+        )
+        SELECT test_name, full_name, score, test_rank
+        FROM scored
+        WHERE student_id = ?
+        ORDER BY test_name
+        """,
+        conn,
+        params=(student_id,),
+    )
+    conn.close()
+    return df
+
+
+def apply_mac_style() -> None:
+    st.markdown(
+        """
+        <style>
+            :root {
+                --mac-bg: #f4f5f7;
+                --mac-card: rgba(255, 255, 255, 0.72);
+                --mac-border: rgba(255, 255, 255, 0.55);
+                --mac-shadow: 0 14px 34px rgba(15, 23, 42, 0.14);
+                --text-main: #111827;
+                --text-muted: #6b7280;
+                --accent-blue: #0a84ff;
+                --accent-green: #30d158;
+                --accent-purple: #bf5af2;
+                --accent-orange: #ff9f0a;
+            }
+
+            .stApp {
+                background: radial-gradient(circle at top left, #ffffff 0%, var(--mac-bg) 40%);
+                color: var(--text-main);
+            }
+
+            .hero {
+                background: linear-gradient(125deg, rgba(10,132,255,0.95), rgba(191,90,242,0.95));
+                color: #ffffff;
+                border-radius: 18px;
+                padding: 1.4rem 1.6rem;
+                margin-bottom: 1.2rem;
+                box-shadow: var(--mac-shadow);
+            }
+
+            .hero h1 {
+                margin: 0;
+                font-size: 1.9rem;
+            }
+
+            .hero p {
+                margin: 0.3rem 0 0;
+                font-size: 0.95rem;
+                opacity: 0.95;
+            }
+
+            .glass-card {
+                background: var(--mac-card);
+                backdrop-filter: blur(16px);
+                border: 1px solid var(--mac-border);
+                box-shadow: var(--mac-shadow);
+                border-radius: 18px;
+                padding: 1.1rem 1.2rem;
+                margin-bottom: 0.9rem;
+            }
+
+            .metric-chip {
+                border-radius: 12px;
+                padding: 0.6rem 0.75rem;
+                margin-bottom: 0.55rem;
+                color: white;
+                font-weight: 600;
+            }
+
+            .chip-blue { background: linear-gradient(120deg, #0a84ff, #64d2ff); }
+            .chip-green { background: linear-gradient(120deg, #30d158, #7dff8e); color: #083d15; }
+            .chip-purple { background: linear-gradient(120deg, #bf5af2, #da8cff); }
+            .chip-orange { background: linear-gradient(120deg, #ff9f0a, #ffd60a); color: #5b3a00; }
+
+            .subtle {
+                color: var(--text-muted);
+                font-size: 0.92rem;
+            }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def initialize_session_state() -> None:
+    defaults = {
+        "user": None,
+        "active_test": None,
+        "active_questions": [],
+        "answers": {},
+        "last_result": None,
+    }
+    for key, value in defaults.items():
+        if key not in st.session_state:
+            st.session_state[key] = value
+
+
+def sidebar_auth() -> None:
+    st.sidebar.markdown("## Student Access")
+    if st.session_state["user"]:
+        user = st.session_state["user"]
+        st.sidebar.success(f"Logged in as {user['full_name']}")
+        st.sidebar.caption(user["email"])
+        if user.get("github_url"):
+            st.sidebar.markdown(f"[GitHub / Portfolio]({user['github_url']})")
+        if st.sidebar.button("Logout", type="secondary", use_container_width=True):
+            st.session_state["user"] = None
+            st.session_state["active_test"] = None
+            st.session_state["active_questions"] = []
+            st.session_state["answers"] = {}
+            st.session_state["last_result"] = None
+            st.rerun()
+        return
+
+    auth_mode = st.sidebar.radio("Mode", ["Login", "Register"], horizontal=True)
+
+    if auth_mode == "Register":
+        with st.sidebar.form("register_form"):
+            full_name = st.text_input("Full Name")
+            email = st.text_input("Email")
+            passcode = st.text_input("Passcode", type="password")
+            github_url = st.text_input("GitHub / LinkedIn / Portfolio URL")
+            campus = st.text_input("Campus")
+            department = st.text_input("Department")
+            submitted = st.form_submit_button("Create Account", use_container_width=True)
+            if submitted:
+                if not full_name or not email or not passcode:
+                    st.sidebar.error("Full name, email, and passcode are required.")
                 else:
-                    st.error("📉 Low match. Review the interview questions below to identify areas for improvement.")
-                
-                # Interview Questions
-                st.markdown("---")
-                st.markdown("### 💼 Killer Interview Questions")
-                st.markdown("*Based on identified gaps in your resume*")
-                
-                questions = st.session_state['interview_questions']
-                for idx, q in enumerate(questions, 1):
-                    st.markdown(f"""
-                    <div class="question-card">
-                        <span class="question-number">Q{idx}</span>
-                        <span class="question-text">{q['question']}</span>
-                        <div class="question-reason">💡 {q['reason']}</div>
-                    </div>
-                    """, unsafe_allow_html=True)
-                
-                # Additional insights
-                with st.expander("📊 View Resume Preview"):
-                    st.text_area("Resume Text Preview", st.session_state['resume_text'][:1000] + "...", height=200, disabled=True)
-        
-        elif uploaded_file is None:
-            st.info("👈 Please upload your resume PDF in the sidebar")
-        elif not job_description.strip():
-            st.info("👈 Please paste the job description in the left column")
+                    ok, message = create_student(
+                        full_name, email, passcode, github_url, campus, department
+                    )
+                    if ok:
+                        st.sidebar.success(message)
+                    else:
+                        st.sidebar.error(message)
+    else:
+        with st.sidebar.form("login_form"):
+            email = st.text_input("Email")
+            passcode = st.text_input("Passcode", type="password")
+            submitted = st.form_submit_button("Login", use_container_width=True)
+            if submitted:
+                user = authenticate_student(email, passcode)
+                if user:
+                    st.session_state["user"] = user
+                    st.sidebar.success("Login successful.")
+                    st.rerun()
+                else:
+                    st.sidebar.error("Invalid email or passcode.")
+
+
+def hero_section() -> None:
+    st.markdown(
+        """
+        <div class="hero">
+            <h1>Placement Assessment Studio</h1>
+            <p>
+                Practice question bank + psychometric evaluations + real-time leaderboard rankings.
+                Fully database-driven and runs without AI dependency.
+            </p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def show_catalog() -> None:
+    tests_df = get_tests()
+    st.markdown('<div class="glass-card">', unsafe_allow_html=True)
+    st.subheader("Assessment Catalog")
+    st.caption("All questions and answer keys are stored in the database.")
+    st.dataframe(
+        tests_df.rename(
+            columns={
+                "test_name": "Test",
+                "description": "Description",
+                "duration_minutes": "Duration (mins)",
+                "max_questions": "Questions / Attempt",
+                "question_bank_size": "Bank Size",
+            }
+        ),
+        use_container_width=True,
+        hide_index=True,
+    )
+    st.markdown("</div>", unsafe_allow_html=True)
+
+
+def start_test_area() -> None:
+    user = st.session_state["user"]
+    if not user:
+        st.info("Login from the sidebar to begin tests and save your performance.")
+        return
+
+    tests_df = get_tests()
+    test_lookup = {
+        row["test_name"]: {
+            "id": int(row["id"]),
+            "duration": int(row["duration_minutes"]),
+            "max_questions": int(row["max_questions"]),
+            "description": row["description"],
+        }
+        for _, row in tests_df.iterrows()
+    }
+
+    st.markdown('<div class="glass-card">', unsafe_allow_html=True)
+    st.subheader("Take a Test")
+    selected_test = st.selectbox(
+        "Choose assessment type", list(test_lookup.keys()), key="test_selector"
+    )
+    config = test_lookup[selected_test]
+    st.caption(
+        f"{config['description']} • {config['duration']} minutes • {config['max_questions']} questions"
+    )
+
+    if st.button("Start / Reset Attempt", type="primary", use_container_width=True):
+        st.session_state["active_test"] = {
+            "id": config["id"],
+            "name": selected_test,
+            "duration": config["duration"],
+            "max_questions": config["max_questions"],
+        }
+        st.session_state["active_questions"] = get_questions_for_test(
+            config["id"], config["max_questions"]
+        )
+        st.session_state["answers"] = {}
+        st.session_state["last_result"] = None
+        st.rerun()
+    st.markdown("</div>", unsafe_allow_html=True)
+
+
+def test_runner() -> None:
+    active_test = st.session_state["active_test"]
+    user = st.session_state["user"]
+    questions = st.session_state["active_questions"]
+
+    if not active_test or not questions or not user:
+        return
+
+    st.markdown('<div class="glass-card">', unsafe_allow_html=True)
+    st.subheader(f"Live Attempt: {active_test['name']}")
+    st.caption(
+        f"{active_test['max_questions']} questions | Recommended {active_test['duration']} mins"
+    )
+
+    with st.form("test_form"):
+        for idx, q in enumerate(questions, start=1):
+            st.markdown(
+                f"**Q{idx}. {q['question_text']}**  \n"
+                f"<span class='subtle'>Topic: {q['topic']} • Difficulty: {q['difficulty']}</span>",
+                unsafe_allow_html=True,
+            )
+            selected = st.radio(
+                f"Select answer for question {idx}",
+                options=list(range(len(q["options"]))),
+                format_func=lambda x, opts=q["options"]: opts[x],
+                index=None,
+                key=f"q_{q['id']}",
+            )
+            if selected is not None:
+                st.session_state["answers"][q["id"]] = selected
+
+        submitted = st.form_submit_button("Submit Attempt", use_container_width=True)
+        if submitted:
+            if len(st.session_state["answers"]) < len(questions):
+                st.error("Answer all questions before submitting.")
+            else:
+                result = store_attempt(
+                    student_id=int(user["id"]),
+                    test_id=int(active_test["id"]),
+                    answers=st.session_state["answers"],
+                    questions=questions,
+                )
+                st.session_state["last_result"] = result
+                st.success("Attempt submitted and saved to database.")
+                st.session_state["active_test"] = None
+                st.session_state["active_questions"] = []
+                st.session_state["answers"] = {}
+                st.rerun()
+
+    st.markdown("</div>", unsafe_allow_html=True)
+
+
+def result_panel() -> None:
+    result = st.session_state["last_result"]
+    if not result:
+        return
+
+    st.markdown('<div class="glass-card">', unsafe_allow_html=True)
+    st.subheader("Latest Attempt Result")
+    c1, c2, c3, c4 = st.columns(4)
+    c1.markdown(
+        f"<div class='metric-chip chip-blue'>Score: {result['score']}%</div>",
+        unsafe_allow_html=True,
+    )
+    c2.markdown(
+        f"<div class='metric-chip chip-green'>Percentile: {result['percentile']}%</div>",
+        unsafe_allow_html=True,
+    )
+    c3.markdown(
+        f"<div class='metric-chip chip-purple'>Correct: {int(result['correct'])}/{int(result['total'])}</div>",
+        unsafe_allow_html=True,
+    )
+    c4.markdown(
+        f"<div class='metric-chip chip-orange'>Attempt ID: {int(result['attempt_id'])}</div>",
+        unsafe_allow_html=True,
+    )
+
+    topic_scores = result["per_topic_scores"]
+    if topic_scores:
+        topic_df = pd.DataFrame(
+            {"Topic": list(topic_scores.keys()), "Score (%)": list(topic_scores.values())}
+        ).sort_values("Score (%)", ascending=False)
+        fig = px.bar(
+            topic_df,
+            x="Topic",
+            y="Score (%)",
+            title="Topic-wise Performance (Latest Attempt)",
+            color="Score (%)",
+            color_continuous_scale="Blues",
+        )
+        fig.update_layout(height=320, margin=dict(l=20, r=20, t=50, b=20))
+        st.plotly_chart(fig, use_container_width=True)
+    st.markdown("</div>", unsafe_allow_html=True)
+
+
+def dashboard(user: Optional[Dict[str, object]]) -> None:
+    st.markdown('<div class="glass-card">', unsafe_allow_html=True)
+    st.subheader("Performance Dashboard")
+
+    if not user:
+        st.info("Login to unlock your personalized performance dashboard.")
+        st.markdown("</div>", unsafe_allow_html=True)
+        return
+
+    attempts = get_student_attempts(int(user["id"]))
+    if attempts.empty:
+        st.info("No attempts yet. Start any test to generate analytics.")
+        st.markdown("</div>", unsafe_allow_html=True)
+        return
+
+    avg_score = round(float(attempts["score"].mean()), 2)
+    best_score = round(float(attempts["score"].max()), 2)
+    avg_percentile = round(float(attempts["percentile"].mean()), 2)
+    total_attempts = int(len(attempts))
+
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Average Score", f"{avg_score}%")
+    m2.metric("Best Score", f"{best_score}%")
+    m3.metric("Average Percentile", f"{avg_percentile}%")
+    m4.metric("Attempts", total_attempts)
+
+    attempts["created_at"] = pd.to_datetime(attempts["created_at"])
+    attempts = attempts.sort_values("created_at")
+    trend = px.line(
+        attempts,
+        x="created_at",
+        y="score",
+        color="test_name",
+        markers=True,
+        title="Score Trend Across Attempts",
+    )
+    trend.update_layout(height=330, margin=dict(l=20, r=20, t=50, b=20))
+    st.plotly_chart(trend, use_container_width=True)
+
+    test_summary = (
+        attempts.groupby("test_name", as_index=False)
+        .agg(
+            average_score=("score", "mean"),
+            best_score=("score", "max"),
+            attempts=("id", "count"),
+        )
+        .round(2)
+    )
+    st.dataframe(test_summary, use_container_width=True, hide_index=True)
+
+    rank_df = get_testwise_rankings(int(user["id"]))
+    if not rank_df.empty:
+        st.markdown("#### Your Test-wise Current Rank")
+        st.dataframe(rank_df, use_container_width=True, hide_index=True)
+    st.markdown("</div>", unsafe_allow_html=True)
+
+
+def leaderboard_panel(current_user: Optional[Dict[str, object]]) -> None:
+    board = get_leaderboard(limit=50)
+    st.markdown('<div class="glass-card">', unsafe_allow_html=True)
+    st.subheader("Global Leaderboard")
+    st.caption("Ranking is based on average score, then best score and attempt volume.")
+
+    if board.empty:
+        st.info("No results available yet.")
+        st.markdown("</div>", unsafe_allow_html=True)
+        return
+
+    board_display = board.copy()
+    board_display["profile"] = board_display["github_url"].apply(
+        lambda x: x if x and str(x).strip() else "N/A"
+    )
+    board_display = board_display[
+        ["rank", "full_name", "avg_score", "best_score", "attempts_count", "profile"]
+    ].rename(
+        columns={
+            "full_name": "Student",
+            "avg_score": "Average Score",
+            "best_score": "Best Score",
+            "attempts_count": "Attempts",
+            "profile": "GitHub/Portfolio",
+        }
+    )
+    st.dataframe(board_display, use_container_width=True, hide_index=True)
+
+    if current_user:
+        my_row = board[board["student_id"] == int(current_user["id"])]
+        if not my_row.empty:
+            my_rank = int(my_row.iloc[0]["rank"])
+            st.success(f"Your current global rank: #{my_rank}")
         else:
-            st.info("👆 Click 'Analyze Resume' to get started")
-    
-    # Gap Analysis Section (Full Width)
-    if 'match_score' in st.session_state and 'skill_categories' in st.session_state:
-        st.markdown("---")
-        st.markdown("### 📈 Gap Analysis")
-        st.markdown("*Compare your skills against job requirements*")
-        
-        # Create and display radar chart
-        skill_categories = st.session_state['skill_categories']
-        radar_fig = create_radar_chart(skill_categories)
-        st.plotly_chart(radar_fig, use_container_width=True)
-        
-        # Display category breakdown
-        col1, col2 = st.columns(2)
-        
-        with col1:
-            st.markdown("#### 📊 Your Resume Scores")
-            for category, data in skill_categories.items():
-                score = data['resume_score']
-                st.metric(category, f"{score}%")
-        
-        with col2:
-            st.markdown("#### 🎯 Job Requirements")
-            for category, data in skill_categories.items():
-                score = data['job_score']
-                gap = score - skill_categories[category]['resume_score']
-                st.metric(category, f"{score}%", delta=f"Gap: {gap:.1f}%" if gap > 0 else "Met")
-        
-        # Mind Map Section
-        st.markdown("---")
-        st.markdown("### 🗺️ Action Plan Mind Map")
-        
-        immediate_fixes = st.session_state.get('immediate_fixes', [])
-        long_term_learning = st.session_state.get('long_term_learning', [])
-        
-        # Create Mermaid mind map
-        mermaid_diagram = create_mind_map_mermaid(immediate_fixes, long_term_learning)
-        st.markdown(mermaid_diagram)
-        
-        # Detailed recommendations
-        st.markdown("---")
-        col3, col4 = st.columns(2)
-        
-        with col3:
-            st.markdown("#### ⚡ Immediate Fixes")
-            st.markdown("*Quick wins to improve your resume*")
-            for idx, fix in enumerate(immediate_fixes, 1):
-                st.markdown(f"""
-                <div class="question-card">
-                    <div class="question-number">{idx}</div>
-                    <div class="question-text">{fix}</div>
-                </div>
-                """, unsafe_allow_html=True)
-        
-        with col4:
-            st.markdown("#### 🎓 Long-term Learning")
-            st.markdown("*Strategic development areas*")
-            for idx, learning in enumerate(long_term_learning, 1):
-                st.markdown(f"""
-                <div class="question-card">
-                    <div class="question-number">{idx}</div>
-                    <div class="question-text">{learning}</div>
-                </div>
-                """, unsafe_allow_html=True)
-    
-    # Footer
-    st.markdown("---")
-    st.markdown("""
-    <div style="text-align: center; color: #666; padding: 1rem;">
-        <p>AI Resume Scorer | Powered by SCMHRD Placement Analytics</p>
-    </div>
-    """, unsafe_allow_html=True)
+            st.info("Complete your first attempt to appear on leaderboard.")
+    st.markdown("</div>", unsafe_allow_html=True)
+
+
+def main() -> None:
+    st.set_page_config(
+        page_title="Placement Assessment Studio",
+        page_icon="🎯",
+        layout="wide",
+        initial_sidebar_state="expanded",
+    )
+
+    initialize_database()
+    initialize_session_state()
+    apply_mac_style()
+    sidebar_auth()
+    hero_section()
+
+    col_left, col_right = st.columns([1.05, 1.25], gap="large")
+    with col_left:
+        show_catalog()
+        start_test_area()
+        result_panel()
+
+    with col_right:
+        dashboard(st.session_state["user"])
+        leaderboard_panel(st.session_state["user"])
+
+    test_runner()
+
+    st.caption(
+        "Built for placement practice: aptitude, technical, and psychometric testing with "
+        "database-backed answers, analytics, and ranking."
+    )
+
 
 if __name__ == "__main__":
     main()
